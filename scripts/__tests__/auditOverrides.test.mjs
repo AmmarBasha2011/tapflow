@@ -13,6 +13,8 @@ import {
   belowFloor,
   resolvedVersions,
   neededVerdict,
+  inRange,
+  unrescuableVersions,
   publishedReachers,
   publishedWorkspaceNames,
 } from '../audit-overrides.mjs'
@@ -327,5 +329,37 @@ describe('publishedReachers / publishedWorkspaceNames', () => {
   it('excludes a private package that pnpm why still lists', () => {
     // Counting playground would report a dev-only override as reaching users.
     expect(publishedReachers(why, publishedWorkspaceNames(ls))).toEqual(['@tapflowio/relay'])
+  })
+})
+
+
+// #1477: an advisory patched only on a LATER line leaves no floor for the line the tree resolves,
+// so a version that no patch on its own line can rescue was never "below" anything and the override
+// that moved the tree off it was called RETIRE.
+describe('a version no patch on its line can rescue', () => {
+  const vite = [{ ghsa: 'GHSA-p4f5-76q4-ffq7', range: '>=5.0.0 <6.4.6', patched: '6.4.6' }]
+  const floors = floorsByPackage({ vite }).vite
+
+  it('reads an advisory range', () => {
+    expect(inRange('>=5.0.0 <6.4.6', '5.4.21')).toBe(true)
+    expect(inRange('>=5.0.0 <6.4.6', '6.4.6')).toBe(false)
+    expect(inRange('>=1.2.0', '9.9.9')).toBe(true)
+    expect(inRange('1.0.0 - 1.4.2', '1.4.2')).toBe(true)
+  })
+
+  it('counts only versions with no patch on their own line', () => {
+    expect(unrescuableVersions(['5.4.21', '6.4.6'], vite)).toEqual(['5.4.21'])
+  })
+
+  it('keeps an override that moves the tree off such a version', () => {
+    expect(neededVerdict(['6.4.6'], ['5.4.21'], floors, vite).verdict).toBe('KEEP')
+  })
+
+  it('still retires an override that changes nothing', () => {
+    expect(neededVerdict(['6.4.6'], ['6.4.6'], floors, vite).verdict).toBe('RETIRE')
+  })
+
+  it('leaves a caller that passes no advisories on the old behaviour', () => {
+    expect(neededVerdict(['6.4.6'], ['5.4.21'], floors).verdict).toBe('RETIRE')
   })
 })

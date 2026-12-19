@@ -243,6 +243,43 @@ export function resolvedVersions(lockfile, name) {
   ]
 }
 
+/** Is `v` inside an advisory's `vulnerableVersionRange` (`>=a <b`, `>=a`, `<=b`, `a - b`)? */
+export function inRange(range, v) {
+  const text = String(range ?? '').trim()
+  if (!text) return false
+  const pair = text.match(/^([\d.]+)\s+-\s+([\d.]+)$/)
+  if (pair) return cmp(v, pair[1]) >= 0 && cmp(v, pair[2]) <= 0
+  let inside = true
+  for (const clause of text.split(/\s+/)) {
+    const m = clause.match(/^(>=|<=|>|<|=)?\s*([\d.]+)$/)
+    if (!m) return false
+    const [, op = '=', bound] = m
+    const c = cmp(v, bound)
+    inside =
+      inside &&
+      (op === '>=' ? c >= 0 : op === '<=' ? c <= 0 : op === '>' ? c > 0 : op === '<' ? c < 0 : c === 0)
+  }
+  return inside
+}
+
+/** Is there a patch on the compatibility line `v` belongs to? */
+function patchedOnLine(affected, v) {
+  return affected.some((a) => a.patched && line(a.patched) === line(v))
+}
+
+/**
+ * Versions the tree resolves that no patch on their own line can rescue (#1477).
+ *
+ * `floorsByPackage` keys by the line of the PATCHED version, so an advisory patched only at 6.4.6
+ * leaves no 5.x floor and `vite 5.4.21` is never "below" one - though the advisory covers it and
+ * nothing on 5.x fixes it. Counting those as low here is what lets the verdict see that an
+ * override moved the tree off such a version, instead of calling the override RETIRE.
+ */
+export function unrescuableVersions(resolved, affected = []) {
+  if (!affected?.length) return []
+  return resolved.filter((v) => affected.some((a) => inRange(a.range, v)) && !patchedOnLine(affected, v))
+}
+
 /**
  * Does this entry make the tree safer? Differential, not absolute.
  *
@@ -250,9 +287,13 @@ export function resolvedVersions(lockfile, name) {
  * key does not match them. Judging `without` against the floor alone called that KEEP. An entry
  * earns KEEP only by preventing something the tree would otherwise resolve.
  */
-export function neededVerdict(resolvedWith, resolvedWithout, floorsForPackage) {
-  const lowWith = belowFloor(resolvedWith, floorsForPackage)
-  const newlyLow = belowFloor(resolvedWithout, floorsForPackage).filter((v) => !lowWith.includes(v))
+export function neededVerdict(resolvedWith, resolvedWithout, floorsForPackage, affected = []) {
+  const low = (resolved) => [
+    ...belowFloor(resolved, floorsForPackage),
+    ...unrescuableVersions(resolved, affected),
+  ]
+  const lowWith = low(resolvedWith)
+  const newlyLow = low(resolvedWithout).filter((v) => !lowWith.includes(v))
   return { verdict: newlyLow.length ? 'KEEP' : 'RETIRE', newlyLow }
 }
 
@@ -466,6 +507,7 @@ async function main() {
       resolvedVersions(withBlock, name),
       resolved,
       floors[name],
+      affected ?? [],
     )
     return {
       ...judged,
